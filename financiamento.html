@@ -1,6 +1,56 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
 <head>
+<script>
+/* LeadVox: uma consulta antecipada, cache completo por 60s e prazo de rede. */
+(function(){
+  "use strict";
+  var endpoint = "https://apin8n.lv-mktdeconversa.com/webhook/estoque-herinck-v2", pending;
+  function lista(d){ return Array.isArray(d) ? d : d && d.veiculos; }
+  function valido(d){
+    var a=lista(d);
+    if(!Array.isArray(a) || (d && d.ok === false)) return false;
+    if(!Array.isArray(d) && typeof d.total === "number" && d.total !== a.length) return false;
+    var ids=new Set();
+    return a.every(function(v){
+      if(!v || typeof v !== "object") return false;
+      var id=v.id != null ? v.id : (v.CodigoVeiculo != null ? v.CodigoVeiculo : (v.Codigo != null ? v.Codigo : v.ID));
+      if(id == null || String(id).trim()==="" || ids.has(String(id))) return false;
+      ids.add(String(id)); return true;
+    });
+  }
+  window.LVStockFetch=function(){
+    if(!pending) pending=(async function(){
+      var key="lv:stock:v1:"+endpoint, saved;
+      try{
+        saved=JSON.parse(localStorage.getItem(key));
+        var age=saved && Date.now()-saved.at;
+        if(saved && age>=0 && age<60000 && valido(saved.data)) return saved.data;
+      }catch(e){}
+      var ctl=new AbortController(), timer=setTimeout(function(){ctl.abort();},20000);
+      try{
+        var r=await fetch(endpoint,{cache:"no-store",signal:ctl.signal});
+        if(!r.ok) throw new Error("HTTP "+r.status);
+        var d=await r.json();
+        if(!valido(d)) throw new Error("Estoque incompleto ou inválido");
+        try{localStorage.setItem(key,JSON.stringify({at:Date.now(),data:d}));}catch(e){}
+        return d;
+      }finally{clearTimeout(timer);}
+    })();
+    return pending.then(function(d){return new Response(JSON.stringify(d),{status:200,headers:{"Content-Type":"application/json"}});});
+  };
+  window.LVStockFetch().catch(function(){
+    function aviso(){
+      if(document.getElementById("lv-stock-status")) return;
+      var el=document.createElement("p"); el.id="lv-stock-status"; el.setAttribute("role","status");
+      el.style.cssText="padding:16px;text-align:center;background:#fff3cd;color:#453511";
+      el.textContent="Não foi possível atualizar o estoque agora. Confirme a disponibilidade e os valores com nossa equipe.";
+      (document.querySelector("main") || document.body).prepend(el);
+    }
+    if(document.readyState==="loading") document.addEventListener("DOMContentLoaded",aviso,{once:true}); else aviso();
+  });
+})();
+</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Financiamento — Herinck Veículos | Nova Iguaçu, RJ</title>
@@ -998,42 +1048,14 @@ function normalizarRemoto(v){
 }
 
 async function carregarEstoqueAoVivo(aoAtualizar){
-  if (!/^https:\/\//.test(ENDPOINT_ESTOQUE) || ENDPOINT_ESTOQUE.includes('SEU-N8N')) return;
-
-  /* 1. Cache da sessão — evita bater no webhook a cada página */
   try {
-    const c = JSON.parse(sessionStorage.getItem(CACHE_CHAVE) || 'null');
-    if (c && Array.isArray(c.v) && c.v.length && Date.now() - c.t < CACHE_MINUTOS * 60000){
-      ESTOQUE = c.v;
-      aoAtualizar();
-      return;
-    }
-  } catch(e){}
-
-  /* 2. Busca com prazo — se o N8N não responder, seguimos com o embutido */
-  const ctrl = new AbortController();
-  const prazo = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
-  try {
-    const r = await fetch(ENDPOINT_ESTOQUE + '?t=' + Date.now(), { signal: ctrl.signal, cache: 'no-store', headers: { 'Accept':'application/json' } });
-    clearTimeout(prazo);
-    if (!r.ok) return;
-
+    const r = await window.LVStockFetch();
     const d = await r.json();
-    const lista = Array.isArray(d) ? d : (d.veiculos || []);
-    const validos = lista
-      .filter(v => v && (v.id || v.Codigo) && v.marca && v.modelo)
-      .map(normalizarRemoto);
-
-    /* 3. Guarda de segurança: lista vazia não substitui o embutido */
-    if (!validos.length) return;
-
-    ESTOQUE = validos;
-    try { sessionStorage.setItem(CACHE_CHAVE, JSON.stringify({ t: Date.now(), v: validos })); } catch(e){}
+    const lista = Array.isArray(d) ? d : d.veiculos;
+    if (!lista.every(v => v && (v.id || v.Codigo) && v.marca && v.modelo)) throw new Error('Catálogo inválido');
+    ESTOQUE = lista.map(normalizarRemoto);
     aoAtualizar();
-  } catch(e){
-    clearTimeout(prazo);
-    /* silêncio proposital: o visitante continua vendo o estoque embutido */
-  }
+  } catch(e) { window.ESTOQUE_FALHOU = true; }
 }
 
 
